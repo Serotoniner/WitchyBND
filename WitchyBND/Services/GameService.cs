@@ -1,12 +1,10 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text.RegularExpressions;
-using System.Xml.Linq;
 using SoulsFormats;
 using WitchyBND.Errors;
 using WitchyBND.Parsers;
@@ -31,9 +29,7 @@ public interface IGameService
     }
 
     Dictionary<string, string> Ac6TentativeParamTypes { get; }
-    Dictionary<string, (WBUtil.GameType, ulong)> KnownGamePathsForParams { get; }
-    Dictionary<string, WBUtil.GameType> KnownGamePaths { get; }
-    Dictionary<string, WBUtil.GameType> KnownExecutables { get; }
+    ConcurrentDictionary<string, (WBUtil.GameType, ulong)> KnownGamePathsForParams { get; }
 
     (WBUtil.GameType, ulong) DetermineGameType(string path, GameDeterminationType type, WBUtil.GameType? game = null,
         ulong regVer = 0);
@@ -71,212 +67,26 @@ public class GameService : IGameService
         NameStorage { get; } = new();
 
     public Dictionary<string, string> Ac6TentativeParamTypes { get; } = new();
-    public Dictionary<string, (WBUtil.GameType, ulong)> KnownGamePathsForParams { get; } = new();
-    public Dictionary<string, WBUtil.GameType> KnownGamePaths { get; } = new();
-
-    public Dictionary<string, WBUtil.GameType> KnownExecutables { get; } = new()
-    {
-        { "eldenring.exe", WBUtil.GameType.ER },
-        { "DarkSoulsIII.exe", WBUtil.GameType.DS3 },
-        { "DarkSoulsII.exe", WBUtil.GameType.DS2S },
-        { "armoredcore.exe", WBUtil.GameType.AC6 },
-        { "sekiro.exe", WBUtil.GameType.SDT },
-        { "nightreign.exe", WBUtil.GameType.NR }
-    };
-
-    public WBUtil.GameType? DsmsGameTypeToWitchyGameType(DsmsGameType type)
-    {
-        return type switch
-        {
-            DsmsGameType.DemonsSouls => WBUtil.GameType.DES,
-            DsmsGameType.DarkSoulsPTDE => WBUtil.GameType.DS1,
-            DsmsGameType.DarkSoulsRemastered => WBUtil.GameType.DS1R,
-            DsmsGameType.DarkSoulsIISOTFS => WBUtil.GameType.DS2S,
-            DsmsGameType.DarkSoulsIII => WBUtil.GameType.DS3,
-            DsmsGameType.Bloodborne => WBUtil.GameType.BB,
-            DsmsGameType.Sekiro => WBUtil.GameType.SDT,
-            DsmsGameType.EldenRing => WBUtil.GameType.ER,
-            DsmsGameType.ArmoredCoreVI => WBUtil.GameType.AC6,
-            DsmsGameType.Nightreign => WBUtil.GameType.NR,
-            _ => null
-        };
-    }
-
-    public void PopulateTentativeAC6Types()
-    {
-        var tentativeTypePath = OSPath.Combine(WBUtil.GetParamdexPath(), "AC6", "Defs", "TentativeParamType.csv");
-
-        if (File.Exists(tentativeTypePath))
-        {
-            var lines = File.ReadAllLines(tentativeTypePath).ToList();
-            lines.RemoveAt(0);
-            foreach (string line in lines)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                var split = line.Split(",");
-                Ac6TentativeParamTypes[split[0]] = split[1];
-            }
-        }
-    }
+    public ConcurrentDictionary<string, (WBUtil.GameType, ulong)> KnownGamePathsForParams { get; } = new();
+    // PARAM and TAE processing use the Bloodborne definitions shipped with this build.
     public (WBUtil.GameType, ulong) DetermineGameType(string path, IGameService.GameDeterminationType type,
         WBUtil.GameType? game = null, ulong regVer = 0)
     {
-        UnpackParamdex();
-        string knownPath = File.Exists(path) ? OSPath.GetDirectoryName(path)! : path;
+        const WBUtil.GameType bloodborne = WBUtil.GameType.BB;
+        if (game.HasValue && game != bloodborne)
+            throw new GameUnsupportedException(game.Value);
 
-        // Determine what kind of PARAM we're dealing with here
-        if (type == IGameService.GameDeterminationType.PARAM || type == IGameService.GameDeterminationType.PARAMBND)
+        // Keep any explicit regulation version and use the latest definitions when it is zero.
+        if (type is IGameService.GameDeterminationType.PARAM or IGameService.GameDeterminationType.PARAMBND)
         {
-            var known = KnownGamePathsForParams.Keys.FirstOrDefault(p => path.StartsWith(p));
-            if (known != null) return KnownGamePathsForParams[known];
+            lock (ParamdefStorage[bloodborne])
+                PopulateParamdex(bloodborne);
 
-            string? xmlPath = WBUtil.TraverseFindFile("_witchy-bnd4.xml", path);
-            if (xmlPath != null)
-            {
-                XDocument xDoc = XDocument.Load(xmlPath);
-
-                // Generic BND4 manifests have no game metadata; use the normal lookup below.
-                if (game == null && xDoc.Root?.Element("game") != null)
-                {
-                    game = WFileParser.GetGameTypeFromXml(xDoc.Root);
-                }
-
-                if (regVer == 0 && xDoc.Root?.Element("version")?.Value != null)
-                {
-                    try
-                    {
-                        regVer = Convert.ToUInt64(xDoc.Root!.Element("version")!.Value ?? "0");
-                    }
-                    catch
-                    {
-                        regVer = 0;
-                    }
-                }
-
-                knownPath = OSPath.GetDirectoryName(xmlPath);
-            }
-        }
-        else
-        {
-            var known = KnownGamePaths.Keys.FirstOrDefault(p => path.StartsWith(p));
-            if (known != null) return (KnownGamePaths[known], regVer);
+            var knownPath = File.Exists(path) ? OSPath.GetDirectoryName(path)! : path;
+            KnownGamePathsForParams.TryAdd(knownPath, (bloodborne, regVer));
         }
 
-        // Attempt to find game by project.json
-        if (game == null)
-        {
-            string? pJsonPath = WBUtil.TraverseFindFile("project.json", path);
-            if (pJsonPath != null)
-            {
-                try
-                {
-                    var json = File.ReadAllLines(pJsonPath);
-                    var gameType = json.Select(s =>
-                        Regex.Match(s, @"\s*?""GameType"":\s(.*?),")).FirstOrDefault(s => s.Success);
-                    var dsmsGameType = Enum.Parse<DsmsGameType>(gameType.Groups[1].Value);
-                    game = DsmsGameTypeToWitchyGameType(dsmsGameType);
-                    knownPath = OSPath.GetDirectoryName(pJsonPath);
-                }
-                catch (Exception e)
-                {
-                    output.WriteError($"Could not read DSMS project file at {pJsonPath}.");
-                }
-            }
-        }
-
-        // Attempt to find game by EXE
-        if (game == null)
-        {
-            foreach ((string exeName, WBUtil.GameType exeGame) in KnownExecutables)
-            {
-                var traversePath = WBUtil.TraverseFindFile(exeName, path);
-                if (traversePath != null)
-                {
-                    game = exeGame;
-                    knownPath = OSPath.GetDirectoryName(traversePath)!;
-                }
-            }
-        }
-
-        if (game != null)
-        {
-            output.WriteLine($"Determined game for Paramdex: {game.Value.ToString()}".PromptPlusEscape());
-        }
-        else
-        {
-            output.WriteError("Could not determine param game version.");
-            if (!Configuration.Active.Passive)
-            {
-                var select = output
-                    .Select<WBUtil.GameType>("Please select the Paramdex of one of the following games")
-                    .Run();
-                if (select.IsAborted)
-                {
-                    throw new Exception("Could not determine PARAM type.");
-                }
-
-                game = select.Content;
-                knownPath = OSPath.GetDirectoryName(path);
-            }
-            else
-            {
-                throw new Exception("Could not determine PARAM type.");
-            }
-        }
-
-        if (regVer == 0)
-        {
-            switch (type)
-            {
-                case IGameService.GameDeterminationType.PARAM:
-                    output.WriteError("Could not determine regulation version.");
-                    if (!Configuration.Active.Passive)
-                    {
-                        output.WriteLine(@"Please input the regulation version to use for reading the PARAM.
-Format examples:
-""10210005"" for Armored Core VI 1.02.1
-""11001000"" for Elden Ring 1.10.1
-Enter 0, or leave it empty, to use the latest available paramdef.");
-                        var input = output.Input("Input regulation version")
-                            // .AddValidators(PromptValidators.IsTypeULong())
-                            // .ValidateOnDemand()
-                            .DefaultIfEmpty("0")
-                            .Options(o => {
-                                o.EnabledAbortKey(false);
-                            })
-                            .Run();
-                        if (input.IsAborted || input.Content == "0")
-                        {
-                            output.WriteError("Defaulting to latest paramdef.");
-                        }
-                        else
-                        {
-                            regVer = Convert.ToUInt64(input.Content);
-                        }
-                    }
-                    else
-                    {
-                        output.WriteError("Defaulting to latest paramdef.");
-                    }
-                    break;
-                // case IGameService.GameDeterminationType.PARAMBND:
-                //
-                //     break;
-            }
-        }
-
-        KnownGamePaths[knownPath] = game.Value;
-        if (game.Value == WBUtil.GameType.AC6)
-        {
-            PopulateTentativeAC6Types();
-        }
-        if (type == IGameService.GameDeterminationType.PARAM || type == IGameService.GameDeterminationType.PARAMBND)
-        {
-            KnownGamePathsForParams[knownPath] = (game.Value, regVer);
-            PopulateParamdex(game.Value);
-        }
-
-        return (game.Value, regVer);
+        return (bloodborne, regVer);
     }
 
     public void UnpackParamdex()

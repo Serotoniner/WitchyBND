@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
         <PlatformTarget>x64</PlatformTarget>
@@ -64,19 +64,19 @@
 
     <ItemGroup>
         <None Remove="Assets\Paramdex\**" />
-        <Content Include="..\README.md">
+        <Content Include="..\README.Bloodborne.md">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
             <Link>README.md</Link>
         </Content>
-        <Content Include="appsettings.json">
-            <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-        </Content>
-        <Content Include="Assets\**">
+        <Content Include="..\LICENSE" Link="LICENSE">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
-        <None Include="..\WitchyBND.Shell\bin\Release\**">
+        <Content Include="..\licenses\**" Link="licenses\%(RecursiveDir)%(Filename)%(Extension)">
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-        </None>
+        </Content>
+        <Content Include="Assets\Paramdex\BB\**;Assets\Templates\TAE.Template.BB.xml">
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
     </ItemGroup>
 
     <Target Name="CleanPublishDir" BeforeTargets="BeforeBuild" Condition="'$(_IsPublishing)' == 'true'">
@@ -85,23 +85,11 @@
         <MakeDir Directories="$(PublishDir)" />
     </Target>
 
-    <Target Name="BuildAdditionsWindows" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-        <Message Importance="high" Text="Building additional Windows projects..." />
-        <MSBuild Projects="..\WitchyBND.Shell\WitchyBND.Shell.csproj" BuildInParallel="$(BuildInParallel)" Targets="Build">
-            <Output TaskParameter="TargetOutputs" ItemName="BuiltShell" />
-        </MSBuild>
-    </Target>
-
     <Target Name="BuildIncludeAdditionsLinux" AfterTargets="Build" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
         <Message Importance="high" Text="Building additional Linux projects..." />
         <Copy SourceFiles="Assets\libzstd.so" DestinationFolder="$(OutDir)" />
     </Target>
     
-    <Target Name="PublishIncludeAdditionsWindows" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-        <Message Importance="high"  Text="Including Shell DLL and LIBZSTD in publish folder..." />
-        <Copy SourceFiles="..\WitchyBND.Shell\bin\$(Configuration)\WitchyBND.Shell.dll;..\WitchyBND.Shell\bin\$(Configuration)\SharpShell.dll;..\bin\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\$(PlatformTarget)\libzstd.dll" DestinationFolder="$(PublishDir)" />
-    </Target>
-
     <Target Name="PublishIncludeAdditionsLinux" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
         <Message Importance="high"  Text="Including LIBZSTD in publish folder..." />
         <Copy SourceFiles="Assets\libzstd.so" DestinationFolder="$(PublishDir)" />
@@ -109,17 +97,10 @@
 
     <Target Name="DeleteSuperfluousFiles" AfterTargets="Publish">
         <Message Importance="high"  Text="Removing superfluous files..." />
+        <!-- Keep the restored Windows compression library beside the standalone executable. -->
+        <Copy SourceFiles="$(OutDir)x64\libzstd.dll" DestinationFolder="$(PublishDir)" Condition="'$(RuntimeIdentifier)' == 'win-x64'" />
         <Delete Files="$(PublishDir)nfd.lib;$(PublishDir)nfd.pdb;$(PublishDir)SharpShell.xml;$(PublishDir)Assets/libzstd.so;$(PublishDir)PromptPlus.pdb;$(PublishDir)PromptPlus.xml" />
         <RemoveDir Directories="$(PublishDir)x64;$(PublishDir)x86" />
     </Target>
 
-    <Target Name="ZipParamdex" AfterTargets="Publish">
-        <Message Importance="high" Text="Zipping Paramdex..." />
-        <ZipDirectory DestinationFile="$(PublishDir)Assets\Paramdex.zip" SourceDirectory="$(PublishDir)Assets\Paramdex" Overwrite="true" />
-    </Target>
-
-    <Target Name="DeleteParamdex" DependsOnTargets="ZipParamdex" AfterTargets="ZipParamdex">
-        <Message Text="Deleting Paramdex loose files..." />
-        <RemoveDir Directories="$(PublishDir)Assets\Paramdex" />
-    </Target>
 </Project>

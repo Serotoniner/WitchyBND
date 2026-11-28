@@ -83,6 +83,11 @@ public static class ParseMode
         var paths = opt.Paths.ToList();
 
         paths = OSPath.ProcessPathGlobs(paths).ToList();
+        if (paths.Count == 0)
+        {
+            errorService.RegisterError("No input paths matched.");
+            return;
+        }
 
         ParseFiles(paths, false);
     }
@@ -122,7 +127,7 @@ public static class ParseMode
             if (!File.Exists(path) && !Directory.Exists(path))
             {
                 if (!recursive)
-                    errorService.RegisterNotice($"Path {path} does not exist.");
+                    errorService.RegisterError($"Path {path} does not exist.");
                 return;
             }
 
@@ -136,14 +141,16 @@ public static class ParseMode
                 var innerError = false;
                 DCX.CompressionInfo compression = new DCX.NoCompressionInfo();
                 ISoulsFile? file = null;
+                // Keep a preprocessed selection local to this input in a parallel batch.
+                var inputParsers = parsers;
                 if (preprocessedFiles.ContainsKey(path))
                 {
-                    parsers = [preprocessedFiles[path].Item1];
+                    inputParsers = [preprocessedFiles[path].Item1];
                     file = preprocessedFiles[path].Item2;
                     compression = file.Compression;
                 }
 
-                foreach (WFileParser parser in parsers)
+                foreach (WFileParser parser in inputParsers)
                 {
                     bool innerMatch = false;
 
@@ -208,9 +215,9 @@ public static class ParseMode
                 Interlocked.Increment(ref Program.ProcessedItems);
                 break;
             case false:
-                if (!error)
+                if (!error && !recursive)
                 {
-                    // output.WriteError($"Could not find valid parser for {path.PromptPlusEscape()}.");
+                    errorService.RegisterError($"Could not find a parser for {path.PromptPlusEscape()}.");
                 }
 
                 break;

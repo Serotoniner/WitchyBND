@@ -1,13 +1,11 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using CommandLine;
 using Microsoft.Extensions.Configuration;
-using Newtonsoft.Json;
 using WitchyBND.Parsers;
 using WitchyLib;
 using JsonSerializer = System.Text.Json.JsonSerializer;
@@ -81,9 +79,9 @@ public static class Configuration
 
         public DateTime LastUpdateCheck { get; set; }
 
-        public Version SkipUpdateVersion { get; set; }
+        public Version SkipUpdateVersion { get; set; } = new(0, 0, 0, 0);
 
-        public Version LastLaunchedVersion { get; set; }
+        public Version LastLaunchedVersion { get; set; } = new(0, 0, 0, 0);
 
         public WBUtil.BackupMethod BackupMethod { get; set; }
 
@@ -103,7 +101,7 @@ public static class Configuration
         public bool Expert { get; set; }
         public bool Offline { get; set; }
         public bool TaeFolder { get; set; }
-        public Dictionary<DeferFormat, DeferConfig> DeferTools { get; set; }
+        public Dictionary<DeferFormat, DeferConfig> DeferTools { get; set; } = new();
         public bool Flexible { get; set; }
 
         // The following are args-only or otherwise temporary
@@ -117,9 +115,9 @@ public static class Configuration
         public bool GitBackup { get; set; }
     }
 
-    public static StoredConfig Stored;
-    public static StoredConfig Default;
-    public static ActiveConfig Active;
+    public static StoredConfig Stored = new();
+    public static StoredConfig Default = new();
+    public static ActiveConfig Active = new();
 
     public static string AppDataDirectory =>
         OSPath.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "WitchyBND");
@@ -129,17 +127,12 @@ public static class Configuration
 
     public static void SwapOutConfig(IConfigurationRoot config)
     {
-        Stored = config.Get<StoredConfig>();
+        Stored = config.Get<StoredConfig>() ?? new();
         ActivateStoredConfiguration();
     }
 
     static Configuration()
     {
-        Active = new ActiveConfig();
-
-        if (!Directory.Exists(AppDataDirectory))
-            Directory.CreateDirectory(AppDataDirectory);
-
         Platform = OSPlatform.Windows;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             Platform = OSPlatform.Linux;
@@ -147,87 +140,20 @@ public static class Configuration
         LoadConfiguration();
     }
 
+    // Start each invocation from the same built-in settings.
     public static void LoadConfiguration()
     {
-        var builder = new ConfigurationBuilder();
-        bool breakOut = false;
-        string userSettingsPath = OSPath.Combine(AppDataDirectory, "appsettings.user.json");
-        string defaultSettingsPath = WBUtil.GetExeLocation("appsettings.json");
-        string debugSettingsPath = WBUtil.GetExeLocation("appsettings.debug.json");
-        string overrideSettingsPath = WBUtil.GetExeLocation("appsettings.override.json");
-        while (!breakOut)
+        Stored = new StoredConfig
         {
-            try
-            {
-                IConfigurationRoot config;
-                builder.AddJsonFile(defaultSettingsPath, true);
-
-                var defaultConfig = builder.Build();
-                Default = defaultConfig.Get<StoredConfig>() ?? new StoredConfig();
-                if (IsDebug || IsTest)
-                    builder.AddJsonFile(debugSettingsPath, true);
-                else
-                    builder.AddJsonFile(userSettingsPath, true);
-
-                builder.AddJsonFile(overrideSettingsPath, true);
-                config = builder.Build();
-
-                Stored = config.Get<StoredConfig>() ?? new StoredConfig();
-                ActivateStoredConfiguration();
-                breakOut = true;
-            }
-            catch (Exception e) when (e is JsonReaderException or TypeInitializationException or InvalidDataException)
-            {
-                // Failed to load config, go over the loaded settings one by one and empty them if needed
-                var crashBuilder = new ConfigurationBuilder();
-                crashBuilder.AddJsonFile(defaultSettingsPath, true);
-                try
-                {
-                    crashBuilder.Build();
-                }
-                catch (Exception ie) when (ie is JsonReaderException or TypeInitializationException or InvalidDataException)
-                {
-                    // Default settings are broken
-                    if (File.Exists(defaultSettingsPath))
-                    {
-                        File.Delete(defaultSettingsPath);
-                    }
-                }
-
-                var testPath = IsDebug || IsTest ? debugSettingsPath : userSettingsPath;
-                if (File.Exists(testPath))
-                {
-                    crashBuilder = new ConfigurationBuilder();
-                    crashBuilder.AddJsonFile(testPath, true);
-                    try
-                    {
-                        crashBuilder.Build();
-                    }
-                    catch (Exception ie) when (ie is JsonReaderException or TypeInitializationException or InvalidDataException)
-                    {
-                        // User or debug settings are broken
-                        File.Delete(testPath);
-                    }
-                }
-
-                if (File.Exists(overrideSettingsPath))
-                {
-                    crashBuilder = new ConfigurationBuilder();
-                    crashBuilder.AddJsonFile(overrideSettingsPath, true);
-                    try
-                    {
-                        crashBuilder.Build();
-                    }
-                    catch (Exception ie) when (ie is JsonReaderException or TypeInitializationException or InvalidDataException)
-                    {
-                        // Override settings are broken
-                        File.Delete(overrideSettingsPath);
-                    }
-                }
-
-                breakOut = false;
-            }
-        }
+            Bnd = true,
+            ParamDefaultValueThreshold = 1,
+            ParamCellStyle = WPARAM.CellStyle.Attribute,
+            Parallel = true,
+            Offline = true,
+            BackupMethod = WBUtil.BackupMethod.OverwriteAlways
+        };
+        Default = Stored;
+        ActivateStoredConfiguration();
     }
 
     public static void SaveConfiguration()
@@ -290,16 +216,23 @@ public class CliOptions
 
     [Option('p', "passive",
         HelpText =
-            "Will not prompt the user for any input or cause any delays. Suited for automatic execution in scripts.")]
+            "Run without prompts or delays. This is the default in the Bloodborne build.")]
     public bool Passive { get; set; }
+
+    [Option("param-cell-style", HelpText = "PARAM XML export style: Attribute, Element or CSV.")]
+    public WPARAM.CellStyle? ParamCellStyle { get; set; }
+
+    [Option("param-default-value-threshold",
+        HelpText = "PARAM XML default-value threshold from 0 to 1. Use 0 to disable storing defaults.")]
+    public float? ParamDefaultValueThreshold { get; set; }
 
     [Option('s', "silent",
         HelpText = "Will not print any console output. Inherently sets 'passive' to true.")]
     public bool Silent { get; set; }
 
     [Option('l', "location",
-        HelpText = "Specifies a path to unpack binders to. Enter \"prompt\" to open a folder dialog instead.")]
-    public string Location { get; set; }
+        HelpText = "Specifies a path to unpack binders to.")]
+    public string? Location { get; set; }
 
     [Option('d', "dcx", HelpText = "Simply decompress DCX files instead of unpacking their content.")]
     public bool Dcx { get; set; }
@@ -329,5 +262,5 @@ public class CliOptions
     public bool Version { get; set; }
 
     [Value(0, HelpText = "The paths that should be parsed by Witchy.")]
-    public IEnumerable<string> Paths { get; set; }
+    public IEnumerable<string> Paths { get; set; } = Array.Empty<string>();
 }

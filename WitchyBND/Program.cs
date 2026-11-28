@@ -1,19 +1,17 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using System.Text;
 using System.Threading;
 using CommandLine;
 using CommandLine.Text;
-using NativeFileDialogSharp;
 using SoulsFormats;
 using WitchyBND.CliModes;
+using WitchyBND.Parsers;
 using WitchyBND.Services;
 using WitchyLib;
 using Oodle = SoulsOodleLib.Oodle;
@@ -23,297 +21,147 @@ namespace WitchyBND;
 [SupportedOSPlatform("windows")]
 internal static class Program
 {
-    public static int ProcessedItems = 0;
+    public static int ProcessedItems;
 
-    private static IErrorService _errorService;
-    private static IUpdateService _updateService;
-    private static IOutputService _output;
+    private static IOutputService _output = null!;
+    private static string BuildName =>
+        $"WitchyBND Bloodborne {Assembly.GetExecutingAssembly().GetName().Version}";
 
-
-    static Program()
-    {
-    }
-
+    // Parse the command and return a meaningful exit code to the DIY caller.
     [STAThread]
     static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
 
-        Assembly assembly = Assembly.GetExecutingAssembly();
-        // AppDomain.CurrentDomain.AssemblyResolve += CurrentDomainOnAssemblyResolve;
-
-        var parser = new Parser(with => {
-            // with.AutoHelp = false;
-            // with.AutoVersion = false;
+        using var parser = new Parser(settings =>
+        {
+            settings.AutoHelp = false;
+            settings.AutoVersion = false;
         });
+        var result = parser.ParseArguments<CliOptions>(args);
+        if (result is not Parsed<CliOptions> parsed)
+        {
+            DisplayHelp(result);
+            return 2;
+        }
 
-        RuntimeHelpers.RunClassConstructor(typeof(Configuration).TypeHandle);
+        var options = parsed.Value;
+        if (options.Help)
+        {
+            DisplayHelp(result);
+            return 0;
+        }
+        if (options.Version)
+        {
+            Console.WriteLine(BuildName);
+            return 0;
+        }
+        if (!options.Paths.Any())
+        {
+            DisplayHelp(result);
+            return 2;
+        }
+
+        // Set unattended output before constructing parsers or reaching any format code.
+        Configuration.Active.Passive = true;
+        Configuration.Active.Silent = options.Silent;
         ServiceProvider.InitializeProvider();
-        _errorService = ServiceProvider.GetService<IErrorService>();
-        _updateService = ServiceProvider.GetService<IUpdateService>();
+        var errors = ServiceProvider.GetService<IErrorService>();
         _output = ServiceProvider.GetService<IOutputService>();
 
-        var parserResult = parser.ParseArguments<CliOptions>(args);
-        parserResult.WithParsed(opt => {
-                try
-                {
-                    if (opt.Silent)
-                    {
-                        Configuration.Active.Silent = opt.Silent;
-                        Configuration.Active.Passive = opt.Silent;
-                    }
+        try
+        {
+            ApplyOptions(options);
+            _output.DoubleDash(BuildName);
+            PrintConfiguration();
 
-                    // Override configuration
-                    if (opt.Help)
-                    {
-                        DisplayHelp(parserResult);
-                        return;
-                    }
+            // Only use an Oodle library supplied beside the executable.
+            Oodle.GrabOodle(_ => { }, useFolderPicker: false, copyToAppFolder: false, gamePath: AppContext.BaseDirectory);
+            var watch = Stopwatch.StartNew();
+            ParseMode.CliParseMode(options);
+            _output.WriteLine($"Operation completed on {ProcessedItems} item(s) in {watch.Elapsed:c}.");
+        }
+        catch (ArgumentException error)
+        {
+            errors.RegisterError(error.Message);
+            return 2;
+        }
+        catch (Exception error) when (!Configuration.IsTest && !Configuration.IsDebug)
+        {
+            errors.RegisterException(error);
+        }
 
-                    if (opt.Version)
-                    {
-                        var assembly = Assembly.GetExecutingAssembly();
-                        _output.WriteLine($"{assembly.GetName().Name} v{assembly.GetName().Version.ToString()}"
-                            .PromptPlusEscape());
-                        return;
-                    }
-
-                    // Set CLI mode
-                    CliMode mode = opt.Mode;
-                    if (!opt.Paths.Any())
-                        mode = CliMode.Config;
-
-                    if (mode != CliMode.Config)
-                    {
-                        if (opt.Dcx)
-                            Configuration.Active.Dcx = opt.Dcx;
-                        if (opt.BasicBnd)
-                            Configuration.Active.Bnd = false;
-                        else if (opt.SpecializedBnd)
-                            Configuration.Active.Bnd = true;
-                        if (opt.Recursive)
-                            Configuration.Active.Recursive = opt.Recursive;
-                        if (opt.Parallel)
-                            Configuration.Active.Parallel = opt.Parallel;
-                        if (opt.SingleThread)
-                            Configuration.Active.Parallel = false;
-                        if (opt.Flexible)
-                            Configuration.Active.Flexible = opt.Flexible;
-
-                        // Arg-only configuration
-                        if (opt.RepackOnly)
-                            Configuration.Active.RepackOnly = opt.RepackOnly;
-                        if (opt.UnpackOnly)
-                            Configuration.Active.UnpackOnly = opt.UnpackOnly;
-                        if (opt.Passive)
-                            Configuration.Active.Passive = opt.Passive;
-
-                        if (Configuration.Active.Flexible)
-                            BinaryReaderEx.IsFlexible = true;
-
-                        TAE.ValidateEventBank = false;
-                    }
-
-                    _output.DoubleDash($"{assembly.GetName().Name} {assembly.GetName().Version}");
-
-                    if (!string.IsNullOrWhiteSpace(opt.Location))
-                    {
-                        string location = opt.Location;
-                        if (opt.Location == "prompt")
-                        {
-                            if (Configuration.Active.Passive)
-                                throw new Exception("Cannot supply both \"passive\" and \"location\" options.");
-                            _output.WriteLine("Prompting user for target directory...");
-
-                            DialogResult dialogResult =
-                                Dialog.FolderPicker();
-
-                            if (dialogResult.IsOk && !string.IsNullOrWhiteSpace(dialogResult.Path))
-                            {
-                                location = dialogResult.Path;
-                                _output.WriteLine($"Target directory set to: {location}");
-                                _output.WriteLine("");
-                            }
-                            else
-                            {
-                                return;
-                            }
-                        }
-
-                        if (!string.IsNullOrEmpty(location))
-                        {
-                            location = OSPath.GetFullPath(location);
-
-                            if (!Directory.Exists(location))
-                            {
-                                Directory.CreateDirectory(location);
-                            }
-
-                            Configuration.Active.Location = location;
-                        }
-                    }
-
-                    if (!Configuration.Active.Passive)
-                        _updateService.CheckForUpdates(args);
-                    _updateService.PostUpdateActions();
-
-                    // Execute
-                    switch (mode)
-                    {
-                        case CliMode.Parse:
-                            PrintConfiguration(mode);
-
-                            Stopwatch watch = new Stopwatch();
-
-                            watch.Start();
-                            Oodle.GrabOodle(_ => { }, false, true);
-                            ParseMode.CliParseMode(opt);
-                            watch.Stop();
-
-                            int pause = Configuration.Active.EndDelay;
-                            if (Configuration.Active.PauseOnError && _errorService.AccruedErrorCount > 0)
-                                pause = -1;
-                            var completedString = ProcessedItems == 1
-                                ? $"Operation completed on 1 item in {watch.Elapsed:hh\\:mm\\:ss}."
-                                : $"Operation completed on {ProcessedItems} items in {watch.Elapsed:hh\\:mm\\:ss}.";
-                            _output.WriteLine("");
-                            _output.WriteLine(string.Concat(Enumerable.Repeat("-", completedString.Length)));
-                            _output.WriteLine(completedString);
-
-                            PrintIssues();
-                            PrintFinale(pause);
-                            break;
-                        case CliMode.Watch:
-                            PrintConfiguration(mode);
-                            Oodle.GrabOodle(_ => { }, false, true);
-                            WatcherMode.CliWatcherMode(opt);
-                            PrintIssues();
-                            PrintFinale();
-                            break;
-                        case CliMode.Config:
-                            ConfigMode.CliConfigMode(opt);
-                            break;
-                        default:
-                            throw new ArgumentOutOfRangeException();
-                    }
-                }
-                catch (Exception e) when (!Configuration.IsTest && !Configuration.IsDebug)
-                {
-                    _errorService.RegisterException(e);
-                    PrintIssues();
-                    PrintFinale(-1);
-                }
-            })
-            .WithNotParsed(errors => { DisplayHelp(parserResult, errors); });
-        if (_errorService.HasErrors)
-            return -1;
-        return 0;
-    }
-
-    // private static Assembly? CurrentDomainOnAssemblyResolve(object? sender, ResolveEventArgs args)
-    // {
-    //     string dllName = args.Name.Contains(',') ? args.Name.Substring(0, args.Name.IndexOf(',')) : args.Name.Replace(".dll","");
-    //
-    //     dllName = dllName.Replace(".", "_").Replace("-", "_");
-    //
-    //     if (dllName.EndsWith("_resources")) return null;
-    //
-    //     System.Resources.ResourceManager rm = new System.Resources.ResourceManager(AppDomain.CurrentDomain.Asse + ".Properties.Resources", System.Reflection.Assembly.GetExecutingAssembly());
-    //
-    //     byte[] bytes = (byte[])rm.GetObject(dllName);
-    //
-    //     return System.Reflection.Assembly.Load(bytes);
-    // }
-
-    private static void PrintIssues()
-    {
         if (ProcessedItems > 5)
-        {
-            _errorService.PrintIssues();
-        }
+            errors.PrintIssues();
+        return errors.HasErrors ? 1 : 0;
     }
 
-    private static void PrintFinale(int? pause = null)
+    // Apply transient command-line choices without reading or writing a user profile.
+    private static void ApplyOptions(CliOptions options)
     {
-        pause ??= Configuration.Active.EndDelay;
-        if (!Configuration.Active.Passive)
-        {
-            _output.WriteLine("");
-            if (pause == -1)
-            {
-                _output.KeyPress(Constants.PressAnyKey).Run();
-                return;
-            }
+        if (options.Mode != CliMode.Parse)
+            throw new ArgumentException("This build supports file processing only.");
+        if (options.BasicBnd && options.SpecializedBnd)
+            throw new ArgumentException("Choose either --bnd or --special.");
+        if (options.Parallel && options.SingleThread)
+            throw new ArgumentException("Choose either --parallel or --singlethread.");
+        if (options.ParamDefaultValueThreshold is float threshold &&
+            (!float.IsFinite(threshold) || threshold is < 0f or > 1f))
+            throw new ArgumentException("--param-default-value-threshold must be between 0 and 1.");
+        if (options.ParamCellStyle is WPARAM.CellStyle style && !Enum.IsDefined(style))
+            throw new ArgumentException("--param-cell-style must be Attribute, Element or CSV.");
 
-            if (pause > 0)
-            {
-                _output.WriteLine(
-                    $"Closing in {TimeSpan.FromMilliseconds(pause.Value).TotalSeconds} second(s)...");
-                Thread.Sleep(pause.Value);
-            }
-        }
+        var active = Configuration.Active;
+        active.Dcx = options.Dcx;
+        if (options.BasicBnd || options.SpecializedBnd)
+            active.Bnd = options.SpecializedBnd;
+        active.Recursive = options.Recursive;
+        if (options.Parallel || options.SingleThread)
+            active.Parallel = options.Parallel;
+        active.Flexible = options.Flexible;
+        active.RepackOnly = options.RepackOnly;
+        active.UnpackOnly = options.UnpackOnly;
+        active.ParamCellStyle = options.ParamCellStyle ?? active.ParamCellStyle;
+        active.ParamDefaultValueThreshold = options.ParamDefaultValueThreshold ?? active.ParamDefaultValueThreshold;
+        BinaryReaderEx.IsFlexible = active.Flexible;
+        TAE.ValidateEventBank = false;
+
+        // Only a concrete destination can be supplied for unattended extraction.
+        if (string.IsNullOrWhiteSpace(options.Location))
+            return;
+        if (string.Equals(options.Location, "prompt", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("--location requires a destination path.");
+        active.Location = OSPath.GetFullPath(options.Location);
+        Directory.CreateDirectory(active.Location);
     }
 
-    private static void PrintConfiguration(CliMode mode)
+    // Record the settings that affect the produced files for each invocation.
+    private static void PrintConfiguration()
     {
-        var infoTable = new Dictionary<string, (string, string?)>
-        {
-            { "Selected mode", (mode.ToString(), null) },
-            { "Specialized BND handling", (Configuration.Active.Bnd.ToString(), Configuration.Default.Bnd.ToString()) },
-            { "Store PARAM field default values", (Configuration.ParamDefaultValues.ToString(), true.ToString()) },
-            { "Recursive binder processing", (Configuration.Active.Recursive.ToString(), Configuration.Default.Recursive.ToString()) },
-            { "Parallel processing", (Configuration.Active.Parallel.ToString(), Configuration.Default.Parallel.ToString()) },
-            { "Flexible extraction", (Configuration.Active.Flexible.ToString(), Configuration.Default.Flexible.ToString()) }
-        };
-
-        if (Configuration.Active.Passive)
-            infoTable.Add("Passive", (Configuration.Active.Passive.ToString(), false.ToString()));
-        if (!string.IsNullOrEmpty(Configuration.Active.Location))
-            infoTable.Add("Location", (Configuration.Active.Location, string.Empty));
-        if (Configuration.Active.RepackOnly)
-            infoTable.Add("Repack only", (Configuration.Active.RepackOnly.ToString(), false.ToString()));
-        if (Configuration.Active.UnpackOnly)
-            infoTable.Add("Unpack only", (Configuration.Active.UnpackOnly.ToString(), false.ToString()));
-
-        var longest = infoTable.Keys.MaxBy(s => s.Length).Length;
-
-        _output.SingleDash("Configuration");
-        foreach ((string name, (string, string?) value) in infoTable)
-        {
-            string valueOutput = value.Item1;
-            if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(value.Item2) && value.Item1 != value.Item2)
-                valueOutput = $"[yellow]{valueOutput}[/]";
-            _output.WriteLine($"{name.PadLeft(longest)}: {valueOutput}");
-        }
-
-        _output.WriteLine("-------------");
-        _output.WriteLine("");
+        var active = Configuration.Active;
+        _output.WriteLine($"Game: Bloodborne, specialized BND: {active.Bnd}, recursive: {active.Recursive}, " +
+            $"flexible: {active.Flexible}, parallel: {active.Parallel}");
+        _output.WriteLine($"PARAM cell style: {active.ParamCellStyle}, default-value threshold: {active.ParamDefaultValueThreshold}");
     }
 
-    public static void DisplayHelp(ParserResult<CliOptions> result = null, IEnumerable<Error> errors = null)
+    // Keep the parser-generated help usable with no console window.
+    public static void DisplayHelp(ParserResult<CliOptions>? result = null, System.Collections.Generic.IEnumerable<Error>? errors = null)
+        => DisplayHelp<CliOptions>(result, errors);
+
+    public static void DisplayHelp<T>(ParserResult<T>? result = null, System.Collections.Generic.IEnumerable<Error>? errors = null)
     {
-        DisplayHelp<CliOptions>(result, errors);
-    }
-
-    public static void DisplayHelp<T>(ParserResult<T> result = null, IEnumerable<Error> errors = null)
-    {
-        var assembly = Assembly.GetExecutingAssembly();
-        var versionInfo = FileVersionInfo.GetVersionInfo(OSPath.Combine(AppContext.BaseDirectory, "WitchyBND.exe"));
-        var companyName = versionInfo.CompanyName;
-
-        if (result == null)
-            result = new Parser(with => { }).ParseArguments<T>(new[] { "--help" });
-
-        HelpText? helpText = HelpText.AutoBuild(result, h => {
-            h.AutoHelp = false;
-            h.AutoVersion = false;
-            h.AdditionalNewLineAfterOption = false;
-            h.Heading = $"{assembly.GetName().Name} v{assembly.GetName().Version}"; //change header
-            h.Copyright = $"Copyright (c) 2023 {companyName}"; //change copyright text
-            return HelpText.DefaultParsingErrorsHandler(result, h);
-        }, e => e);
-
-        _output.WriteLine(helpText.ToString().PromptPlusEscape());
+        result ??= new Parser(settings => { settings.AutoHelp = false; settings.AutoVersion = false; })
+            .ParseArguments<T>(["--help"]);
+        var help = HelpText.AutoBuild(result, text =>
+        {
+            text.AutoHelp = false;
+            text.AutoVersion = false;
+            text.AdditionalNewLineAfterOption = false;
+            text.Heading = BuildName;
+            text.Copyright = "WitchyBND by ividyon";
+            return HelpText.DefaultParsingErrorsHandler(result, text);
+        }, examples => examples);
+        Console.WriteLine(help);
     }
 }

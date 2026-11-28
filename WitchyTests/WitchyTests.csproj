@@ -45,7 +45,7 @@
       <Folder Include="Samples\PARAMBND3\" />
     </ItemGroup>
 
-    <Target Name="BuildIncludeAdditionsLinux" AfterTargets="AfterBuild">
+    <Target Name="BuildIncludeAdditionsLinux" AfterTargets="AfterBuild" Condition="Exists('$(OutDir)/Assets/libzstd.so')">
         <Message Importance="high" Text="Moving LIBZSTD to build output..." />
         <Move SourceFiles="$(OutDir)/Assets/libzstd.so" DestinationFolder="$(OutDir)" />
     </Target>

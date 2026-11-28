@@ -1,7 +1,5 @@
 ﻿using System;
-using System.Runtime.InteropServices;
 using Microsoft.Extensions.DependencyInjection;
-using WitchyLib;
 
 namespace WitchyBND.Services;
 
@@ -16,15 +14,8 @@ public static class ServiceProvider
 
     public static IServiceProvider CreateProvider()
     {
-        var silent = Configuration.Active.Silent;
-        var platform = Configuration.Platform;
-        IOutputService output;
-            if (silent || (platform == OSPlatform.Windows && WBUtil.GetConsoleWindow() == IntPtr.Zero))
-                output = new SilentOutputService();
-            else if (platform == OSPlatform.Linux)
-                output = new OutputService();
-            else
-                output = new OutputService();
+        // The DIY runner uses redirected pipes and does not provide an interactive console.
+        IOutputService output = new SilentOutputService();
         var error = new ErrorService(output);
         var game = new GameService(error, output);
         var update = new UpdateService(error, output);
