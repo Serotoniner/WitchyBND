@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Xml.Linq;
-using System.Xml.XPath;
 using SoulsFormats;
 using WitchyFormats;
 using WitchyLib;
@@ -107,21 +106,29 @@ public partial class WPARAM
                 var row = new FsParam.Row(id, name, param);
 
                 var csv = cellStyle == CellStyle.CSV ? WBUtil.DelimitedString.Split(xmlRow.Value) : null;
-
-                foreach (FsParam.Column column in colList)
+                Dictionary<string, string>? elementValues = null;
+                if (cellStyle == CellStyle.Element)
                 {
+                    // Index row values once and keep the first occurrence of each field.
+                    elementValues = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var element in xmlRow.Elements("field"))
+                    {
+                        if (element.Attribute("name") is { } field)
+                            elementValues.TryAdd(field.Value, element.Value);
+                    }
+                }
+
+                for (int fieldIdx = 0; fieldIdx < colList.Count; fieldIdx++)
+                {
+                    var column = colList[fieldIdx];
                     string fieldName = column.Def.InternalName;
                     string defaultValue = defaultValues[column.Def.InternalName];
                     string? value = defaultValue;
                     switch (cellStyle)
                     {
                         case CellStyle.Element:
-                            XElement? fieldNode = xmlRow.XPathSelectElement($"field[@name = '{fieldName}']");
-                            if (fieldNode != null)
-                            {
-                                value = fieldNode.Value;
-                            }
-
+                            if (elementValues!.TryGetValue(fieldName, out var elementValue))
+                                value = elementValue;
                             break;
                         case CellStyle.Attribute:
                             XAttribute? attribute = xmlRow.Attribute(fieldName);
@@ -132,7 +139,6 @@ public partial class WPARAM
 
                             break;
                         case CellStyle.CSV:
-                            var fieldIdx = colList.IndexOf(column);
                             if (csv != null && csv.Length > fieldIdx)
                             {
                                 value = csv[fieldIdx];
@@ -170,8 +176,8 @@ public partial class WPARAM
                 param.AddRow(row);
             }
 
-            XElement xelem = LoadXml(srcPath);
-            string outPath = GetRepackDestPath(srcPath, xelem);
+            // Read output metadata from the manifest already in memory.
+            string outPath = GetRepackDestPath(srcPath, xml);
             Backup(outPath);
             param.Write(outPath);
     }
