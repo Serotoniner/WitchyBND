@@ -101,7 +101,6 @@ public partial class WPARAM
             void Callback(XElement xmlRow, long i)
             {
                 var id = int.Parse(xmlRow.Attribute("id")!.Value);
-                // A missing name represents a zero name offset in the PARAM.
                 var name = xmlRow.Attribute("name")?.Value;
 
                 var row = new FsParam.Row(id, name, param);

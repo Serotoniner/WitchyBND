@@ -1134,7 +1134,6 @@ namespace WitchyFormats
             {
                 string? rowName = Rows[i].Name;
                 long nameOffset = 0;
-                // Absent names have no string-table entry.
                 if (rowName != null && !stringOffsetDictionary.TryGetValue(rowName, out nameOffset))
                 {
                     nameOffset = bw.Position;

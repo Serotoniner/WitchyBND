@@ -255,7 +255,6 @@ The error was:
             var rowXml = new XElement("row");
             rowsXml.Add(rowXml);
             rowXml.Add(new XAttribute("id", row.ID.ToString()));
-            // An explicitly empty string has a name offset and must round-trip.
             if (row.Name != null)
             {
                 rowXml.Add(new XAttribute("name", row.Name));
