@@ -35,9 +35,8 @@ public partial class WPARAM
         string? paramTypeToParamdef = param.ParamType;
         string paramName = OSPath.GetFileNameWithoutExtension(srcPath);
 
-        // CSV rows must retain every column because their values are positional.
+        // Fixed cell style for now.
         CellStyle cellStyle = Configuration.Active.ParamCellStyle;
-        bool omitDefaultCells = Configuration.ParamDefaultValues && cellStyle != CellStyle.CSV;
 
         if (game == WBUtil.GameType.AC6)
         {
@@ -213,7 +212,8 @@ The error was:
 
         int threshold = int.Max((int)(rows.Count * Configuration.Active.ParamDefaultValueThreshold), 100);
 
-        var defaultValuesAboveThreshold = defaultValues.Where(a => a.Value.Item2 >= threshold)
+        var defaultValuesAboveThreshold = defaultValues.Where(a =>
+            Configuration.ParamDefaultValues && cellStyle != CellStyle.CSV && a.Value.Item2 >= threshold)
             .ToDictionary(a => a.Key, b => b.Value);
 
         // Field info (def & default values)
@@ -243,7 +243,7 @@ The error was:
             if (Configuration.ParamDefaultValues && defaultValues.TryGetValue(fieldName, out var value))
             {
                 fieldXml.Add(new XAttribute("defaultValue", value.Key));
-                if (omitDefaultCells && defaultValuesAboveThreshold.ContainsKey(fieldName))
+                if (defaultValuesAboveThreshold.TryGetValue(fieldName, out _))
                     fieldXml.Add(new XAttribute("defaultThreshold", true.ToString()));
             }
         }
@@ -272,11 +272,9 @@ The error was:
                     string fieldName = fieldPair.Key;
                     string value = fieldPair.Value;
 
-                    // Omit a value only when the manifest stores a usable default for it.
-                    bool usesStoredDefault = omitDefaultCells &&
-                        defaultValuesAboveThreshold.TryGetValue(fieldName, out var defValuePair) &&
-                        defValuePair.Key == value;
-                    if (!usesStoredDefault)
+                    var hasDefaultValueAboveThreshold =
+                        defaultValuesAboveThreshold.TryGetValue(fieldName, out var defValuePair);
+                    if (!(hasDefaultValueAboveThreshold && defValuePair.Key == value))
                     {
                         switch (cellStyle)
                         {
